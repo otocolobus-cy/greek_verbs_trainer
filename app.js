@@ -174,6 +174,7 @@
     if (!target.ref) lastTab = target.id; // повторное нажатие на «Справочник» вернёт сюда
     $("dir").hidden = !!target.ref; // направление справочнику ни к чему: он показывает обе стороны сразу
     if (target.ref) renderRef();
+    syncToTop();
     if (!target.ready) {
       $("later-title").textContent = `${target.title} · ${target.sub} — в разработке`;
       $("later-text").textContent =
@@ -198,16 +199,17 @@
   };
   const LEVEL_HINTS = { A1: "начальный", A2: "базовый", B1: "средний" };
 
-  // Уровень и спряжение устроены одинаково: выпадающий список с галочками,
-  // всё выбрано по умолчанию, последнюю галочку не снять
+  // Уровень и спряжение устроены одинаково: выпадающий список с галочками, всё выбрано по умолчанию.
+  // У уровней последнюю галочку не снять. У спряжений есть «Снять все» — чтобы выбрать одно из девяти,
+  // не снимая восемь галочек, — поэтому пустой выбор там разрешён, а карточка объясняет, что делать (empty)
   const FILTERS = [
     { id: "ms-levels", key: "levels", all: Core.LEVELS, hints: LEVEL_HINTS, of: (v) => v.level,
       last: "Хотя бы один уровень должен остаться выбранным" },
-    { id: "ms-types", key: "types", all: Core.TYPES, hints: TYPE_HINTS, of: (v) => Core.typeOf(v),
-      last: "Хотя бы одно спряжение должно остаться выбранным" },
+    { id: "ms-types", key: "types", all: Core.TYPES, hints: TYPE_HINTS, of: (v) => Core.typeOf(v), empty: true },
   ];
   function filterValue(f) {
     const sel = P.settings[f.key];
+    if (!sel.length) return "ничего";
     if (sel.length === f.all.length) return "все";
     return sel.length <= 3 ? sel.join(", ") : `${sel.length} из ${f.all.length}`;
   }
@@ -225,10 +227,10 @@
       cb.type = "checkbox";
       cb.checked = on;
       // последнюю галочку не снять — объясняем, а не молчим
-      if (on && sel.length === 1) { cb.disabled = true; row.title = f.last; }
+      if (on && sel.length === 1 && !f.empty) { cb.disabled = true; row.title = f.last; }
       cb.addEventListener("change", () => {
         const cur = P.settings[f.key];
-        if (!cb.checked && cur.length === 1) { cb.checked = true; return; } // пустой выбор запрещён
+        if (!cb.checked && cur.length === 1 && !f.empty) { cb.checked = true; return; } // пустой выбор запрещён
         P.settings[f.key] = cb.checked ? f.all.filter((y) => y === x || cur.includes(y)) : cur.filter((y) => y !== x);
         save();
         renderFilter(f);
@@ -249,19 +251,26 @@
       row.append(cb, name, hint, n);
       pop.append(row);
     }
-    const all = document.createElement("button");
-    all.type = "button";
-    all.className = "btn-link ms-all";
-    all.textContent = "Выбрать все";
-    all.hidden = sel.length === f.all.length;
-    all.addEventListener("click", () => {
-      P.settings[f.key] = f.all.slice();
-      save();
-      renderFilter(f);
-      renderCourse();
-      restartDeck();
-    });
-    pop.append(all);
+    const bar = document.createElement("div");
+    bar.className = "ms-actions";
+    const action = (text, hidden, value) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "btn-link ms-all";
+      b.textContent = text;
+      b.hidden = hidden;
+      b.addEventListener("click", () => {
+        P.settings[f.key] = value;
+        save();
+        renderFilter(f);
+        renderCourse();
+        restartDeck();
+      });
+      bar.append(b);
+    };
+    action("Выбрать все", sel.length === f.all.length, f.all.slice());
+    if (f.empty) action("Снять все", !sel.length, []);
+    pop.append(bar);
   }
   function renderLevels() {
     FILTERS.forEach(renderFilter);
@@ -534,7 +543,10 @@
   function renderEmpty() {
     const dir = P.settings.dir === "gr-ru" ? "GR → RU" : "RU → GR";
     let title, text;
-    if (!formsMode()) {
+    if (!P.settings.types.length) {
+      title = "Не выбрано ни одного спряжения";
+      text = "Отметьте хотя бы одно в списке «Спряжение» или нажмите там «Выбрать все».";
+    } else if (!formsMode()) {
       title = "В выбранных уровнях карточек не осталось";
       text = "Всё разложено по спискам «Знаю» и «Не учим». Добавьте уровень или спряжение либо верните слова в обучение.";
     } else if (!formsPool().length && allAtOnce()) {
@@ -999,7 +1011,7 @@
   function refScopeText() {
     const s = P.settings;
     const lv = s.levels.length === Core.LEVELS.length ? "все уровни" : s.levels.join(", ");
-    const tp = s.types.length === Core.TYPES.length ? "все спряжения"
+    const tp = !s.types.length ? "ни одного спряжения" : s.types.length === Core.TYPES.length ? "все спряжения"
       : s.types.length <= 3 ? `спряжение ${s.types.join(", ")}` : `${s.types.length} из ${Core.TYPES.length} спряжений`;
     return `Показаны глаголы под фильтрами: ${s.textbook ? "Ελληνικά Τώρα 1+1" : "весь словарь"} · ${lv} · ${tp}`;
   }
@@ -1105,6 +1117,19 @@
       box.append(sec);
     }
   }
+
+  // «Наверх» — только на узком экране и только в прокрученном справочнике: на компьютере алфавит и так рядом,
+  // а наверху страницы кнопке нечего делать
+  // (зовётся и из selectTab, который работает раньше этой строки, — поэтому без констант снаружи)
+  function syncToTop() {
+    $("to-top").hidden = !(matchMedia("(max-width: 520px)").matches && !$("panel-ref").hidden && window.scrollY > 300);
+  }
+  window.addEventListener("scroll", syncToTop, { passive: true });
+  matchMedia("(max-width: 520px)").addEventListener("change", syncToTop);
+  $("to-top").addEventListener("click", () => {
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    window.scrollTo({ top: 0, behavior: calm ? "auto" : "smooth" });
+  });
 
   function openRefVerb(verb) {
     refScroll = window.scrollY;
